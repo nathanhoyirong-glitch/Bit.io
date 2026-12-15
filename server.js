@@ -50,6 +50,9 @@ const server=http.createServer((req,res)=>{
  if(req.method==='GET'){
   if(url==='/api/ping')return send(200,'airsoft','text/plain');
   if(url==='/api/top')return send(200,JSON.stringify(Object.values(db.users).map(x=>({name:x.name,score:x.profile.score,wins:x.profile.wins,kills:x.profile.kills})).sort((a,b)=>b.score-a.score).slice(0,10)));
+  if(url==='/api/rooms'){const q=new URL(req.url,'http://x').searchParams,gm=String(+q.get('gm')||0);let found=null;
+   for(const[code,meta]of roomMeta){if(!meta.pub||meta.gm!==gm)continue;const r=rooms.get(code);if(r&&r.size>0&&r.size<meta.cap){found=code;break}}
+   return send(200,JSON.stringify({code:found?found.replace(/^ab-/,''):null}))}
   if(url==='/'||url==='/index.html'){const h={etag:ETAG,'cache-control':'no-cache'};if(req.headers['if-none-match']===ETAG){res.writeHead(304,h);return res.end()}
    res.writeHead(200,{...h,'content-type':'text/html; charset=utf-8','content-encoding':'gzip','content-length':PAGE.length});return res.end(PAGE)}
   return send(404,'{}')}
@@ -59,11 +62,16 @@ const server=http.createServer((req,res)=>{
 });
 
 // Rooms: relays presence and game events between everyone with the same room code.
-const rooms=new Map(),wss=new WebSocketServer({server,path:'/ws',maxPayload:8192});
+// roomMeta: set by whichever connection first creates the room (the host, via ?gm=&cap=),
+// for EVERY room public or private, so the player cap (e.g. 2 for 1v1, else up to MAX) is
+// always enforced. pub:true additionally makes it quick-play discoverable. Cleared once empty.
+const rooms=new Map(),roomMeta=new Map(),wss=new WebSocketServer({server,path:'/ws',maxPayload:8192});
 wss.on('connection',(ws,req)=>{
- const code=(new URL(req.url,'http://x').searchParams.get('room')||'').slice(0,16);
- if(!rooms.has(code))rooms.set(code,new Map());const room=rooms.get(code);
- if(room.size>=MAX)return ws.close(4000,'full');
+ const qs=new URL(req.url,'http://x').searchParams,code=(qs.get('room')||'').slice(0,16);
+ const isNew=!rooms.has(code);if(isNew)rooms.set(code,new Map());const room=rooms.get(code);
+ if(isNew&&qs.has('cap'))roomMeta.set(code,{gm:String(+qs.get('gm')||0),cap:Math.min(MAX,Math.max(1,+qs.get('cap')||MAX)),pub:qs.get('pub')==='1'});
+ const meta=roomMeta.get(code),cap=meta?meta.cap:MAX;
+ if(room.size>=cap)return ws.close(4000,'full');
  const id=crypto.randomBytes(6).toString('hex'),me={ws,presence:{}};room.set(id,me);
  const out=(w,m)=>w.readyState===1&&w.send(JSON.stringify(m));
  out(ws,{k:'hi',id,peers:[...room].map(([peer,c])=>({peer,presence:c.presence}))});
@@ -71,7 +79,7 @@ wss.on('connection',(ws,req)=>{
  ws.on('message',raw=>{let m;try{m=JSON.parse(raw)}catch{return}if(!m)return;
   if(m.k==='p'){me.presence=m.d||{};for(const c of room.values())if(c!==me)out(c.ws,{k:'p',peer:id,presence:me.presence})}
   else if(m.k==='e')for(const c of room.values())out(c.ws,{k:'e',peer:id,t:m.t,d:m.d})});
- ws.on('close',()=>{room.delete(id);for(const c of room.values())out(c.ws,{k:'bye',peer:id});if(!room.size)rooms.delete(code)});
+ ws.on('close',()=>{room.delete(id);for(const c of room.values())out(c.ws,{k:'bye',peer:id});if(!room.size){rooms.delete(code);roomMeta.delete(code)}});
 });
 // never start with an empty database if loading failed, or the next save would wipe accounts
 load().then(()=>server.listen(PORT,()=>console.log('Open http://localhost:'+PORT))).catch(e=>{console.error('Could not load accounts:',e.message);process.exit(1)});
