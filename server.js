@@ -14,6 +14,8 @@ const hash=(pw,salt)=>crypto.scryptSync(pw,salt,32).toString('hex');
 const num=v=>Math.max(0,Math.floor(+v)||0),today=()=>new Date().toISOString().slice(0,10);
 const fresh=()=>({coins:75,owned:[],smokes:0,frags:0,mags:0,offers:[],upgrades:{},wins:0,kills:0,matches:0,score:0,load:{s:11,m:20,p:8,o:0},lastSpin:'',spinCount:0});
 
+// Which weapon ids /api/save is allowed to accept upgrade levels for (must match the client's gun list).
+const UPGRADABLE=[0,1,2,3,4,5,6,7,17,18,19,20,22,23,24];
 // Daily spin: the server picks the prize, so it cannot be re-rolled from the browser.
 // Gold-only prizes, weighted so -1/0/+1 are common, +2 is a bit rarer, and +5/+10 are hard to get.
 // Order and weights must match the client's SPIN_PRIZES table so the wheel landing matches the prize.
