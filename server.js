@@ -12,21 +12,21 @@ async function flush(){while(dirty){await new Promise(r=>setTimeout(r,500));dirt
 process.on('SIGTERM',async()=>{await Promise.race([writing,new Promise(r=>setTimeout(r,5000))]);process.exit(0)});
 const hash=(pw,salt)=>crypto.scryptSync(pw,salt,32).toString('hex');
 const num=v=>Math.max(0,Math.floor(+v)||0),today=()=>new Date().toISOString().slice(0,10);
-const fresh=()=>({coins:75,owned:[],smokes:0,frags:0,mags:0,offers:[],upgrades:{},wins:0,kills:0,matches:0,score:0,load:{s:11,m:20,p:8,o:0}});
+const fresh=()=>({coins:75,owned:[],smokes:0,frags:0,mags:0,offers:[],upgrades:{},wins:0,kills:0,matches:0,score:0,load:{s:11,m:20,p:8,o:0},lastSpin:'',spinCount:0});
 
 // Daily spin: the server picks the prize, so it cannot be re-rolled from the browser.
-const UPGRADABLE=[0,1,2,3,4,5,6,7,17,18,19,20,22,23,24];
-const PRIZES=[['+25 coins',p=>p.coins+=25],['+1 upgrade',p=>up(p,1)],['+2 frags',p=>p.frags+=2],['+50 coins',p=>p.coins+=50],
- ['+2 upgrades',p=>up(p,2)],['+2 smokes',p=>p.smokes+=2],['+100 coins',p=>p.coins+=100],['+5 upgrades',p=>up(p,5)]];
-const ODDS=[24,22,14,16,10,9,4,1]; // out of 100
-function up(p,n){const ids=[...new Set([20,...p.owned.map(Number)])].filter(i=>UPGRADABLE.includes(i)&&(p.upgrades[i]||0)<50);
- if(!ids.length){p.coins+=n*25;return ' (all maxed, got coins)'}
- const id=ids[crypto.randomInt(ids.length)];p.upgrades[id]=Math.min(50,(p.upgrades[id]||0)+n);return ''}
+// Gold-only prizes, weighted so -1/0/+1 are common, +2 is a bit rarer, and +5/+10 are hard to get.
+// Order and weights must match the client's SPIN_PRIZES table so the wheel landing matches the prize.
+const PRIZES=[['-1 gold',p=>p.coins=Math.max(0,p.coins-1)],['0 gold',p=>{}],['+1 gold',p=>p.coins+=1],
+ ['+2 gold',p=>p.coins+=2],['+5 gold',p=>p.coins+=5],['+10 gold',p=>p.coins+=10]];
+const ODDS=[30,25,25,15,3,2]; // out of 100
+// First spin of the day is free; up to this many more can be bought with gold the same day (must match client).
+const EXTRA_SPIN_COST=3,EXTRA_SPIN_MAX=3;
 
 const api={
  register({u,p}){if(!/^[A-Za-z0-9_-]{3,16}$/.test(u||'')||typeof p!=='string'||p.length<4||p.length>64)throw'Bad username or password';
   const id=u.toLowerCase();if(Object.hasOwn(db.users,id))throw'That username is taken';
-  const salt=crypto.randomBytes(12).toString('hex');db.users[id]={name:u,salt,hash:hash(p,salt),profile:fresh(),lastSpin:''};return session(id)},
+  const salt=crypto.randomBytes(12).toString('hex');db.users[id]={name:u,salt,hash:hash(p,salt),profile:fresh()};return session(id)},
  login({u,p}){const id=String(u||'').toLowerCase();if(!Object.hasOwn(db.users,id))throw'No account with that name';
   if(hash(String(p),db.users[id].salt)!==db.users[id].hash)throw'Wrong password';return session(id)},
  save({token,profile}){const x=user(token),o=x.profile,d=profile||{};
@@ -36,10 +36,12 @@ const api={
   if(d.upgrades&&typeof d.upgrades==='object')o.upgrades=Object.fromEntries(UPGRADABLE.filter(i=>d.upgrades[i]).map(i=>[i,Math.min(50,num(d.upgrades[i]))]));
   if(d.load&&typeof d.load==='object')o.load={s:num(d.load.s),m:num(d.load.m),p:num(d.load.p),o:num(d.load.o)};
   save();return{ok:true}},
- spin({token}){const x=user(token);if(x.lastSpin===today())throw'Already spun today. Come back tomorrow!';
+ spin({token}){const x=user(token),t=today();if(x.profile.lastSpin!==t){x.profile.lastSpin=t;x.profile.spinCount=0}
+  const used=x.profile.spinCount|0;if(used>=1+EXTRA_SPIN_MAX)throw'No spins left today. Come back tomorrow!';
+  const cost=used===0?0:EXTRA_SPIN_COST;if(cost>0){if((x.profile.coins|0)<cost)throw'Not enough gold to spin again';x.profile.coins-=cost}
   let r=crypto.randomInt(100),i=0;while(r>=ODDS[i])r-=ODDS[i++];
-  const note=PRIZES[i][1](x.profile);x.lastSpin=today();save();
-  return{index:i,prize:PRIZES[i][0]+(typeof note==='string'?note:''),profile:x.profile}}
+  const note=PRIZES[i][1](x.profile);x.profile.spinCount=used+1;save();
+  return{index:i,prize:PRIZES[i][0]+(typeof note==='string'?note:''),profile:x.profile,spinsLeft:1+EXTRA_SPIN_MAX-x.profile.spinCount}}
 };
 function session(id){const token=crypto.randomBytes(24).toString('hex');for(const t in db.tokens)if(db.tokens[t]===id)delete db.tokens[t];db.tokens[token]=id;save();return{token,name:db.users[id].name,profile:db.users[id].profile}}
 function user(t){if(!Object.hasOwn(db.tokens,t||''))throw'Please sign in again';return db.users[db.tokens[t]]}
